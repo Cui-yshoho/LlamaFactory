@@ -36,7 +36,7 @@ from ...model.loader import _get_init_kwargs, load_config
 from ...model.model_utils.liger_kernel import apply_liger_kernel
 from ...model.model_utils.misc import register_autoclass
 from ...model.patcher import patch_config, patch_model
-from .model_registry import apply_replicated_vision_plan
+from .model_registry import apply_replicated_vision_plan, get_model_layout
 
 
 if TYPE_CHECKING:
@@ -131,11 +131,14 @@ def load_hyper_parallel_model(
         model = apply_v1_kernels(model, use_v1_kernels=model_args.use_v1_kernels)
 
     apply_replicated_vision_plan(model, distributed_setup)
+    model_spec = get_model_layout(model)
+    layout_kwargs = {"model_spec": model_spec} if model_spec is not None else {}
     model = parallelize_model(
         model,
         distributed_setup,
         pretrained_path=None if model_args.train_from_scratch else model_args.model_name_or_path,
         activation_checkpoint=hp_args.activation_checkpoint,
+        **layout_kwargs,
     )
 
     _validate_conv3d_compatibility(model, model_args)
