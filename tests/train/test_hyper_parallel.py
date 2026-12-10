@@ -390,7 +390,7 @@ def test_hyper_model_loader_uses_meta_then_parallelize_path(activation_checkpoin
         print_param_status=False,
         compute_dtype=torch.bfloat16,
     )
-    finetuning_args = SimpleNamespace(stage="sft")
+    finetuning_args = SimpleNamespace(stage="sft", finetuning_type="full")
     hp_args = SimpleNamespace(activation_checkpoint=activation_checkpoint)
     distributed_setup = object()
 
@@ -491,16 +491,16 @@ def test_prepare_hp_args_preserves_inline_parallel_sizes_unless_explicitly_overr
     assert (hp_args.tp_size, hp_args.ep_size, hp_args.efsdp_size) == (4, 2, 8)
 
 
-def test_prepare_hp_args_rejects_parameter_efficient_tuning():
-    finetuning_args, model_args = _make_hyper_workflow_args(finetuning_type="lora")
+def test_prepare_hp_args_rejects_oft_tuning():
+    finetuning_args, model_args = _make_hyper_workflow_args(finetuning_type="oft")
     training_args = SimpleNamespace(bf16=True, fp16=False)
 
     try:
         _prepare_hp_args(finetuning_args, model_args, training_args)
     except ValueError as exc:
-        assert "requires full fine-tuning" in str(exc)
+        assert "full fine-tuning and LoRA" in str(exc)
     else:
-        raise AssertionError("Expected HyperParallel to reject LoRA tuning.")
+        raise AssertionError("Expected HyperParallel to reject OFT tuning.")
 
 
 def test_qwen3_moe_parallel_plan_resolves_through_hyper_builder():

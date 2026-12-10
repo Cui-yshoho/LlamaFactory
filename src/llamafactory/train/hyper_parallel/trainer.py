@@ -489,6 +489,13 @@ class HyperParallelTrainer(CustomSeq2SeqTrainer):
 
         if isinstance(model, HSDPModule) and sync_gradients:
             hsdp_sync_stream()
+        if sync_gradients and getattr(model, "_hp_lora_adapter", None) is not None:
+            # The adapters are added after sharding and replicated across TP and DP.
+            group_size = dist.get_world_size()
+            for parameter in model.parameters():
+                if parameter.requires_grad:
+                    dist.all_reduce(parameter.grad)
+                    parameter.grad.div_(group_size)
 
         return loss.detach()
 
@@ -535,6 +542,20 @@ class HyperParallelTrainer(CustomSeq2SeqTrainer):
 
     def save_model(self, output_dir: Optional[str] = None, _internal_call: bool = False):
         """Export full Hugging Face weights when requested by the FSDP plugin."""
+        peft_model = getattr(self.model, "_hp_lora_adapter", None)
+        if peft_model is not None:
+            with torch.no_grad():
+                for parameter in self.model.parameters():
+                    if parameter.requires_grad:
+                        reference = parameter.detach().clone()
+                        dist.broadcast(reference, src=0)
+                        torch.testing.assert_close(parameter, reference, rtol=0, atol=0)
+            if self.args.should_save:
+                state = {name: parameter.detach().cpu()
+                         for name, parameter in peft_model.named_parameters() if parameter.requires_grad}
+                peft_model.save_pretrained(output_dir or self.args.output_dir, state_dict=state)
+            return
+
         if "FULL_STATE_DICT" not in str(self.accelerator.state.fsdp_plugin.state_dict_type):
             # Trainer saves resumable shards through _save_optimizer_and_scheduler.
             return

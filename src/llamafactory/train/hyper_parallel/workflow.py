@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import math
+import os
 from typing import TYPE_CHECKING, Optional
 
 from transformers import DataCollatorForLanguageModeling
@@ -54,8 +55,8 @@ def _prepare_hp_args(
     if not is_hyper_parallel_available():
         raise ImportError("hyper_parallel is not installed. Please install it with `pip install hyper_parallel`.")
 
-    if finetuning_args.finetuning_type != "full":
-        raise ValueError("HyperParallel currently requires full fine-tuning in LlamaFactory.")
+    if finetuning_args.finetuning_type not in ("full", "lora"):
+        raise ValueError("The experimental HyperParallel path supports full fine-tuning and LoRA.")
     if model_args.quantization_bit is not None:
         raise ValueError("HyperParallel meta initialization does not support quantized LlamaFactory models yet.")
     if model_args.use_unsloth or model_args.mixture_of_depths is not None:
@@ -189,6 +190,18 @@ def run_sft(
     hp_args = _prepare_hp_args(finetuning_args, model_args, training_args)
     model_type = getattr(load_config(model_args), "model_type", None)
     distributed_setup = build_model_distributed_setup(hp_args, model_type)
+    if finetuning_args.finetuning_type == "lora":
+        mesh = distributed_setup.mesh_context
+        if mesh.tp_size <= 1 or mesh.cp_size != 1 or mesh.ep_size != 1:
+            raise ValueError("The LoRA experiment requires TP with CP and EP disabled.")
+        if training_args.save_strategy != "no" or training_args.resume_from_checkpoint:
+            raise ValueError("The LoRA experiment supports final adapter export only.")
+        if hp_args.loss_parallel or model_args.adapter_name_or_path or finetuning_args.lora_dropout:
+            raise ValueError("The LoRA experiment requires a fresh adapter without dropout or loss parallelism.")
+        if model_type != "qwen4_moe" or set(finetuning_args.lora_target) != {"q_proj", "v_proj"}:
+            raise ValueError("The LoRA experiment targets the replicated Qwen4 query and value projections.")
+        if os.environ.get("FSDP_OFFLOAD_PARAMS") == "true":
+            raise ValueError("This LoRA experiment does not support parameter CPU offload.")
 
     tokenizer_module = load_tokenizer(model_args)
     tokenizer = tokenizer_module["tokenizer"]

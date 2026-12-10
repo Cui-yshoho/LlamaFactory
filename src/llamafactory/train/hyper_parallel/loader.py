@@ -18,6 +18,7 @@ import os
 from typing import TYPE_CHECKING
 
 import torch
+import torch.distributed as dist
 from hyper_parallel import init_empty_weights
 from hyper_parallel.integration.llamafactory import parallelize_model
 from transformers import (
@@ -119,7 +120,11 @@ def load_hyper_parallel_model(
 
     patch_model(model, tokenizer, model_args, is_trainable, add_valuehead=False)
     register_autoclass(config, model, tokenizer)
-    model = init_adapter(config, model, model_args, finetuning_args, is_trainable)
+    use_lora = finetuning_args.finetuning_type == "lora"
+    if use_lora:
+        model.requires_grad_(False)
+    else:
+        model = init_adapter(config, model, model_args, finetuning_args, is_trainable)
 
     if model_args.use_v1_kernels and is_trainable:
         logger.warning_rank0(
@@ -140,6 +145,19 @@ def load_hyper_parallel_model(
         activation_checkpoint=hp_args.activation_checkpoint,
         **layout_kwargs,
     )
+    if use_lora:
+        model.name_or_path = model_args.model_name_or_path
+        peft_model = init_adapter(config, model, model_args, finetuning_args, is_trainable)
+        object.__setattr__(model, "_hp_lora_adapter", peft_model)
+        object.__setattr__(model, "create_or_update_model_card", peft_model.create_or_update_model_card)
+        device = torch.device("npu", torch.npu.current_device())
+        with torch.no_grad():
+            for name, parameter in model.named_parameters():
+                if parameter.requires_grad:
+                    if ".lora_" not in name:
+                        raise RuntimeError(f"Unexpected trainable parameter in the LoRA experiment: {name}")
+                    parameter.data = parameter.data.to(device)
+                    dist.broadcast(parameter, src=0)
 
     _validate_conv3d_compatibility(model, model_args)
     if not is_trainable:
